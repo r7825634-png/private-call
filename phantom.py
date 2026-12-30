@@ -8,7 +8,6 @@ and an authorized outbound caller ID are configured.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import re
@@ -51,8 +50,18 @@ CALL_HISTORY: list[dict[str, str | int]] = []
 
 
 def is_authorized(user_id: int | None) -> bool:
-    """An empty allowlist means private beta is open; configure it for production."""
-    return not ALLOWED_USER_IDS or (user_id is not None and user_id in ALLOWED_USER_IDS)
+    """Fail closed: configure ALLOWED_USER_IDS before using the bot."""
+    return bool(ALLOWED_USER_IDS) and user_id is not None and user_id in ALLOWED_USER_IDS
+
+
+async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show the caller Telegram ID for allowlist setup."""
+    user = update.effective_user
+    if user and update.effective_message:
+        await update.effective_message.reply_text(
+            f"معرّف Telegram الخاص بك: {user.id}\\n"
+            "أضف هذا الرقم إلى ALLOWED_USER_IDS في Render ثم أعد تشغيل الخدمة."
+        )
 
 
 def main_keyboard() -> InlineKeyboardMarkup:
@@ -218,6 +227,7 @@ def main() -> None:
         .post_init(post_init)
         .build()
     )
+    application.add_handler(CommandHandler("myid", myid))
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("status", status_command))
