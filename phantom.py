@@ -4,11 +4,12 @@ from __future__ import annotations
 import hmac
 import logging
 import os
-import re
 import secrets
 from contextlib import asynccontextmanager
 from typing import Final
 
+import phonenumbers
+from babel import Locale
 from fastapi import FastAPI, Header, HTTPException, Request
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
@@ -34,14 +35,13 @@ ALLOWED_USER_IDS = {
     if item.strip().isdigit()
 }
 PORT = int(os.getenv("PORT", "10000"))
-CALLER_ID = os.getenv("OUTBOUND_CALLER_ID", "").strip()
 PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip() or secrets.token_urlsafe(32)
 
-E164_RE: Final[re.Pattern[str]] = re.compile(r"^\+[1-9]\d{7,14}$")
 MAX_HISTORY: Final[int] = 20
-CALL_HISTORY: list[dict[str, str | int]] = []
+CALL_HISTORY: list[dict[str, str | int | bool]] = []
 telegram_app: Application | None = None
+ARABIC_LOCALE = Locale.parse("ar")
 
 
 def is_authorized(user_id: int | None) -> bool:
@@ -49,10 +49,35 @@ def is_authorized(user_id: int | None) -> bool:
     return bool(ALLOWED_USER_IDS) and user_id is not None and user_id in ALLOWED_USER_IDS
 
 
+def parse_international_number(raw: str) -> tuple[str, str, str]:
+    """Return normalized E.164, ISO region, and localized country name."""
+    candidate = "".join(raw.split()).replace("-", "").replace("(", "").replace(")", "")
+    if not candidate.startswith("+"):
+        raise ValueError("يجب أن يبدأ الرقم بعلامة + ورمز الدولة.")
+    try:
+        parsed = phonenumbers.parse(candidate, None)
+    except phonenumbers.NumberParseException as exc:
+        raise ValueError("تعذّر قراءة الرقم. تحقق من رمز الدولة والرقم.") from exc
+    if not phonenumbers.is_valid_number(parsed):
+        raise ValueError("الرقم غير صالح وفق خطة الترقيم الدولية. راجع الرقم ورمز الدولة.")
+    region = phonenumbers.region_code_for_number(parsed)
+    if not region or region == "001":
+        region = phonenumbers.region_code_for_country_code(parsed.country_code)
+    if not region or region == "001":
+        raise ValueError("تعذّر تحديد الدولة من هذا الرقم.")
+    country = ARABIC_LOCALE.territories.get(region, region)
+    return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164), region, country
+
+
+def flag_for_region(region: str) -> str:
+    return "".join(chr(0x1F1E6 + ord(char) - ord("A")) for char in region.upper())
+
+
 def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [InlineKeyboardButton("📞 طلب مكالمة", callback_data="call")],
+            [InlineKeyboardButton("🕶️ إعداد إظهار الرقم", callback_data="privacy")],
             [InlineKeyboardButton("🧾 سجل الطلبات", callback_data="history")],
             [InlineKeyboardButton("ℹ️ حالة الخدمة", callback_data="status")],
         ]
@@ -77,12 +102,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
         return
 
+    context.user_data.setdefault("hide_caller_id", True)
     await update.effective_message.reply_text(
         "👻 <b>PHANTOM CALL</b>\n\n"
-        "لوحة طلبات الاتصال عبر الإنترنت.\n"
-        "يمكنك تسجيل رقم بصيغة دولية ومراجعة حالة الخدمة.\n\n"
-        "الاتصال الهاتفي الفعلي غير مفعّل حتى إعداد مزود SIP موثّق "
-        "ورقم صادر معتمد.",
+        "لوحة طلبات الاتصال. يتعرّف البوت على الدولة تلقائياً من رمز الرقم الدولي "
+        "ويتحقق من تنسيقه.\n\n"
+        "🕶️ إخفاء رقم المتصل مفعّل كخيار مفضّل. تطبيقه فعلياً يعتمد على دعم مزود "
+        "الاتصالات وشبكة الوجهة.\n\n"
+        "الاتصال الهاتفي الفعلي غير مفعّل حتى إعداد مزود SIP موثّق.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_keyboard(),
     )
@@ -101,8 +128,8 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.effective_message.reply_text(
         "🟢 البوت يعمل عبر Telegram webhook.\n"
         "🟡 بوابة المكالمات الهاتفية: غير مهيأة.\n"
-        "رقم المتصل: "
-        + ("تم ضبط متغيره، ويحتاج اعتماد المزود." if CALLER_ID else "غير مضبوط.")
+        "🕶️ تفضيل إخفاء رقم المتصل: محفوظ محلياً في جلسة البوت؛ "
+        "لم يُطبّق على مكالمة فعلية لأن المزود غير مربوط."
     )
 
 
@@ -123,8 +150,18 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if query.data == "call":
         context.user_data["waiting_number"] = True
         await query.message.reply_text(
-            "أرسل الرقم بالصيغة الدولية، مثال: +967XXXXXXXXX\n"
+            "أرسل الرقم بالصيغة الدولية، مثال: +967712345678\n"
+            "سأحدد الدولة تلقائياً وأعرضها قبل تسجيل الطلب.\n"
             "أرسل /cancel للإلغاء."
+        )
+    elif query.data == "privacy":
+        context.user_data.setdefault("hide_caller_id", True)
+        context.user_data["hide_caller_id"] = not context.user_data["hide_caller_id"]
+        setting = "مفعّل 🕶️" if context.user_data["hide_caller_id"] else "غير مفعّل"
+        await query.message.reply_text(
+            f"تفضيل إخفاء رقم المتصل: {setting}.\n"
+            "هذا يحفظ اختيارك فقط؛ لا يخفي الرقم فعلياً قبل ربط مزود يدعم "
+            "حجب هوية المتصل رسمياً، وقد ترفض بعض الشبكات المكالمات المجهولة."
         )
     elif query.data == "history":
         owned = [entry for entry in CALL_HISTORY if entry["telegram_user_id"] == user.id]
@@ -132,7 +169,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await query.message.reply_text("لا توجد طلبات في هذه الجلسة.")
         else:
             lines = [
-                f"• {entry['number']} — {entry['status']}"
+                f"• {entry['number']} — {entry['country']} — {entry['status']}"
                 for entry in owned[-MAX_HISTORY:]
             ]
             await query.message.reply_text("آخر الطلبات:\n" + "\n".join(lines))
@@ -140,7 +177,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await query.message.reply_text(
             "🟢 Telegram webhook: يعمل\n"
             "🟡 PSTN/SIP gateway: غير مهيأة\n"
-            "لا يتم الاتصال قبل إعداد مزود موثّق ومعرّف متصل معتمد."
+            "🕶️ إخفاء الرقم: تفضيل محفوظ، غير مطبق على مكالمة فعلية."
         )
 
 
@@ -153,27 +190,33 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await message.reply_text("غير مصرح لك باستخدام هذه الخدمة.")
         return
 
-    number = (message.text or "").strip().replace(" ", "").replace("-", "")
-    if not E164_RE.fullmatch(number):
-        await message.reply_text(
-            "صيغة الرقم غير صحيحة. استخدم E.164 مثل +967XXXXXXXXX."
-        )
+    try:
+        number, region, country = parse_international_number(message.text or "")
+    except ValueError as exc:
+        await message.reply_text(f"⚠️ {exc}\nمثال: +967712345678")
         return
 
     context.user_data.pop("waiting_number", None)
+    hide_caller_id = bool(context.user_data.setdefault("hide_caller_id", True))
     CALL_HISTORY.append(
         {
             "telegram_user_id": user.id,
             "number": number,
+            "country": country,
+            "region": region,
+            "hide_caller_id": hide_caller_id,
             "status": "received_not_dialed",
         }
     )
     del CALL_HISTORY[:-MAX_HISTORY * 100]
 
+    privacy_text = "مطلوب إخفاء الرقم" if hide_caller_id else "إظهار رقم معتمد"
     await message.reply_text(
-        f"✅ تم تسجيل طلب الرقم <code>{number}</code>.\n\n"
-        "لم يتم الاتصال: بوابة الاتصالات غير مهيأة. "
-        "يلزم مزود VoIP يدعم بلد الوجهة ورقم متصل معتمداً.",
+        f"✅ تم التحقق من الرقم: <code>{number}</code>\n"
+        f"🌍 الدولة: {flag_for_region(region)} {country} (+{phonenumbers.country_code_for_region(region)})\n"
+        f"🕶️ تفضيل الهوية: {privacy_text}\n\n"
+        "لم يتم إجراء مكالمة. بوابة الاتصالات غير مهيأة؛ وسيُطبّق إخفاء الهوية "
+        "فقط إذا كان مزود VoIP والشبكة يدعمانه رسمياً.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_keyboard(),
     )
