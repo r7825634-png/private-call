@@ -55,8 +55,13 @@ def parse_international_number(raw: str) -> tuple[str, str, str]:
     # Telegram/mobile keyboards may include bidi marks, zero-width characters,
     # Arabic-Indic digits, or decorative separators in copied phone numbers.
     normalized = unicodedata.normalize("NFKC", raw or "")
+    cleaned = "".join(
+        char for char in normalized
+        if unicodedata.category(char) != "Cf" and not char.isspace()
+    )
+    has_plus = cleaned.startswith("+")
     digits: list[str] = []
-    for char in normalized:
+    for char in cleaned:
         if unicodedata.category(char) == "Cf" or char.isspace():
             continue
         try:
@@ -65,7 +70,7 @@ def parse_international_number(raw: str) -> tuple[str, str, str]:
             if char in "+-().":
                 continue
             raise ValueError("استخدم الأرقام فقط مع + ورمز الدولة، دون نص إضافي.")
-    candidate = "+" + "".join(digits) if normalized.lstrip().startswith("+") else "".join(digits)
+    candidate = "+" + "".join(digits) if has_plus else "".join(digits)
     if not candidate.startswith("+"):
         raise ValueError("يجب أن يبدأ الرقم بعلامة + ورمز الدولة.")
     try:
