@@ -14,6 +14,7 @@ from babel import Locale
 from fastapi import FastAPI, Header, HTTPException, Request
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
+from webcall import create_web_call, router as webcall_router
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -95,7 +96,8 @@ def flag_for_region(region: str) -> str:
 def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("📞 طلب مكالمة", callback_data="call")],
+            [InlineKeyboardButton("🌐 إنشاء مكالمة صوتية عبر الإنترنت", callback_data="webcall")],
+            [InlineKeyboardButton("📞 طلب مكالمة هاتفية", callback_data="call")],
             [InlineKeyboardButton("🕶️ تبديل إخفاء رقم المتصل", callback_data="privacy")],
             [InlineKeyboardButton("🧾 سجل الطلبات", callback_data="history")],
             [InlineKeyboardButton("ℹ️ حالة الخدمة", callback_data="status")],
@@ -128,9 +130,29 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "ويتحقق من تنسيقه.\n\n"
         f"🕶️ تفضيل إخفاء رقم المتصل: {'مفعّل' if context.user_data['hide_caller_id'] else 'متوقف'}. "
         "تطبيقه فعلياً يعتمد على دعم مزود الاتصالات وشبكة الوجهة.\n\n"
-        "الاتصال الهاتفي الفعلي غير مفعّل حتى إعداد مزود SIP موثّق.",
+        "المكالمات الصوتية عبر الويب متاحة تجريبياً عبر زر إنشاء مكالمة، ويجب على الطرف الآخر فتح الرابط وقبولها. الاتصال الهاتفي العادي عبر أرقام الجوال غير مفعّل.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_keyboard(),
+    )
+
+
+async def webcall_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    message = update.effective_message
+    if not user or not message or not is_authorized(user.id):
+        if message:
+            await message.reply_text("غير مصرح لك باستخدام هذه الخدمة.")
+        return
+    try:
+        owner_url, guest_url = create_web_call(user.id, PUBLIC_URL)
+    except ValueError as exc:
+        await message.reply_text(f"تعذر إنشاء المكالمة: {exc}")
+        return
+    await message.reply_text(
+        "🌐 غرفة PHANTOM CALL جاهزة. افتح رابط المتصل وأرسل رابط المدعو إلى الطرف الآخر. "
+        "يبدأ الصوت بعد قبول الطرف الآخر. صلاحية الرابط 15 دقيقة.\n\n"
+        f"رابط المتصل:\n{owner_url}\n\nرابط المدعو:\n{guest_url}",
+        disable_web_page_preview=True,
     )
 
 
@@ -139,6 +161,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/start — فتح لوحة التحكم\n"
         "/myid — معرفة معرّف Telegram\n"
         "/cancel — إلغاء إدخال الرقم\n"
+        "/webcall — إنشاء غرفة مكالمة صوتية\n"
         "/status — حالة الخدمة"
     )
 
@@ -146,7 +169,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "🟢 البوت يعمل عبر Telegram webhook.\n"
-        "🟡 بوابة المكالمات الهاتفية: غير مهيأة.\n"
+        "🟢 مكالمات الويب: نسخة تجريبية عبر WebRTC وتتطلب قبول الطرف الآخر.\n"
+        "🟡 الاتصال بأرقام الهاتف العادية: غير مهيأ.\n"
         "🕶️ تفضيل إخفاء رقم المتصل: محفوظ محلياً في جلسة البوت؛ "
         "لم يُطبّق على مكالمة فعلية لأن المزود غير مربوط."
     )
@@ -172,6 +196,25 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "أرسل الرقم بالصيغة الدولية، مثال: +967712345678\n"
             "سأحدد الدولة تلقائياً وأعرضها قبل تسجيل الطلب.\n"
             "أرسل /cancel للإلغاء."
+        )
+    elif query.data == "webcall":
+        try:
+            owner_url, guest_url = create_web_call(user.id, PUBLIC_URL)
+        except ValueError as exc:
+            await query.message.reply_text(f"تعذر إنشاء المكالمة: {exc}")
+            return
+        await query.message.reply_text(
+            "🌐 <b>تم إنشاء غرفة PHANTOM CALL</b>\n\n"
+            "1) افتح رابط المتصل من هاتفك.\n"
+            "2) أرسل رابط المدعو إلى الشخص الذي تريد التحدث معه.\n"
+            "3) يبدأ الصوت بعد أن يفتح الرابط ويضغط قبول.\n\n"
+            "⏳ صلاحية الرابط: 15 دقيقة.\n"
+            "⚠️ لا تشارك رابط المتصل؛ فهو مخصص لك. "
+            "يحتاج الطرفان إلى إنترنت ومتصفح حديث وسماح الميكروفون.\n\n"
+            f"🔹 رابط المتصل:\n{owner_url}\n\n"
+            f"🔹 رابط المدعو:\n{guest_url}",
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
         )
     elif query.data == "privacy":
         context.user_data.setdefault("hide_caller_id", True)
@@ -249,6 +292,7 @@ def build_telegram_app() -> Application:
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("status", status_command))
+    app.add_handler(CommandHandler("webcall", webcall_command))
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_text))
@@ -281,6 +325,7 @@ async def lifespan(api: FastAPI):
 
 
 api = FastAPI(title="PHANTOM CALL", lifespan=lifespan)
+api.include_router(webcall_router)
 
 
 @api.get("/")
