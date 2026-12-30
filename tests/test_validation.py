@@ -9,10 +9,16 @@ def test_detects_yemen_from_country_code():
 
 
 def test_detects_saudi_arabia_from_country_code():
-    number, region, country = parse_international_number("+966501234567")
-    assert number == "+966501234567"
+    number, region, country = parse_international_number("+966506265310")
+    assert number == "+966506265310"
     assert region == "SA"
     assert country == "المملكة العربية السعودية"
+
+
+def test_normalizes_arabic_indic_digits_and_hidden_direction_marks():
+    number, region, _ = parse_international_number("\u200f+٩٦٦٥٠٦٢٦٥٣١٠")
+    assert number == "+966506265310"
+    assert region == "SA"
 
 
 def test_rejects_missing_plus():
