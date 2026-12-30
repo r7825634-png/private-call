@@ -1,10 +1,10 @@
 # PHANTOM CALL
 
-Telegram bot control panel with a lightweight HTTP health endpoint for Render.
+Telegram bot control panel using Telegram webhooks and FastAPI on Render.
 
 ## Current capabilities
 
-- Telegram commands: /start, /help, /status, /cancel
+- Telegram commands: /start, /myid, /help, /status, /cancel
 - Inline menu for call requests, request history, and service status
 - E.164 number-format validation
 - Health endpoint at /health
@@ -26,7 +26,7 @@ export BOT_TOKEN="YOUR_BOTFATHER_TOKEN"
 python phantom.py
 ```
 
-The health endpoint listens on PORT (default 10000).
+The FastAPI server listens on PORT (default 10000). Telegram webhook is `/telegram`; health endpoint is `/health`. On Render, `RENDER_EXTERNAL_URL` is supplied by the platform and used to register the webhook.
 
 ## Render
 
@@ -37,7 +37,7 @@ The health endpoint listens on PORT (default 10000).
 5. Deploy once, message the bot with `/myid` to obtain your numeric Telegram ID, then set `ALLOWED_USER_IDS` to that ID in Render and redeploy. Until configured, only `/myid` works.
 6. Health check path: `/health`.
 
-A Render Free Web Service can sleep after 15 minutes without inbound traffic and may take about a minute to wake. Polling bots may therefore have delayed updates after idle periods. Free service filesystems are ephemeral; request history in this starter build is in memory and is lost on restart. See Render's current free-instance documentation.
+A Render Free Web Service sleeps after 15 minutes without inbound traffic and takes about a minute to wake. Telegram webhook requests can wake it, but the first update after idle may be delayed and delivery/retries are not an always-on guarantee. Render free services are not recommended for production. Request history in this starter build is in memory and is lost on restart. See Render's current free-instance documentation.
 
 ## Security
 
