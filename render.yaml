@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: phantom-call
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python phantom.py
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ALLOWED_USER_IDS
+        value: ""
+      - key: LOG_LEVEL
+        value: INFO
