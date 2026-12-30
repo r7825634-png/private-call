@@ -211,7 +211,8 @@ async def lifespan(api: FastAPI):
     try:
         yield
     finally:
-        await telegram_app.bot.delete_webhook()
+        # Keep the webhook registered during shutdown/redeploy.
+        # An old Render instance must not delete the webhook set by the new instance.
         await telegram_app.stop()
         await telegram_app.shutdown()
         telegram_app = None
