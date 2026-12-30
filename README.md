@@ -9,7 +9,15 @@ Telegram bot control panel using Telegram webhooks and FastAPI on Render.
 - Automatic country detection from international calling code
 - International phone-number validation and E.164 normalization using libphonenumber
 - Health endpoint at /health
+- Experimental consent-based WebRTC audio rooms created from Telegram using /webcall or the 🌐 button
+- Short-lived owner and guest links (15 minutes); the guest must open the link, grant microphone permission, and accept the call
 - Required Telegram numeric-ID allowlist via ALLOWED_USER_IDS; bot access fails closed when it is empty
+
+## Web audio calls (experimental)
+
+The /webcall command creates a temporary audio room and returns two private links: one for the owner and one to share with the invited participant. Both people must open their respective links in a modern browser over HTTPS. The participant must explicitly accept and grant microphone access. The page is styled for mobile browsers, including Samsung Internet and Chrome, but it does not open or control Samsung's native phone dialer.
+
+This is browser-to-browser WebRTC audio, not a phone-number call. It does not ring a device that has not opened the invitation link. The initial prototype uses a public STUN server and may fail on restrictive NATs or networks; a production deployment may need a TURN relay. Room state is held in process memory, so rooms are lost on a service restart or redeploy. The 15-minute link lifetime is enforced when creating/opening a room; do not treat this prototype as production-hardened.
 
 ## Telephony status and caller-ID privacy
 
