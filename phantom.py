@@ -130,9 +130,29 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "ويتحقق من تنسيقه.\n\n"
         f"🕶️ تفضيل إخفاء رقم المتصل: {'مفعّل' if context.user_data['hide_caller_id'] else 'متوقف'}. "
         "تطبيقه فعلياً يعتمد على دعم مزود الاتصالات وشبكة الوجهة.\n\n"
-        "الاتصال الهاتفي الفعلي غير مفعّل حتى إعداد مزود SIP موثّق.",
+        "المكالمات الصوتية عبر الويب متاحة تجريبياً عبر زر إنشاء مكالمة، ويجب على الطرف الآخر فتح الرابط وقبولها. الاتصال الهاتفي العادي عبر أرقام الجوال غير مفعّل.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_keyboard(),
+    )
+
+
+async def webcall_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    message = update.effective_message
+    if not user or not message or not is_authorized(user.id):
+        if message:
+            await message.reply_text("غير مصرح لك باستخدام هذه الخدمة.")
+        return
+    try:
+        owner_url, guest_url = create_web_call(user.id, PUBLIC_URL)
+    except ValueError as exc:
+        await message.reply_text(f"تعذر إنشاء المكالمة: {exc}")
+        return
+    await message.reply_text(
+        "🌐 غرفة PHANTOM CALL جاهزة. افتح رابط المتصل وأرسل رابط المدعو إلى الطرف الآخر. "
+        "يبدأ الصوت بعد قبول الطرف الآخر. صلاحية الرابط 15 دقيقة.\\n\\n"
+        f"رابط المتصل:\\n{owner_url}\\n\\nرابط المدعو:\\n{guest_url}",
+        disable_web_page_preview=True,
     )
 
 
@@ -271,6 +291,7 @@ def build_telegram_app() -> Application:
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("status", status_command))
+    app.add_handler(CommandHandler("webcall", webcall_command))
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_text))
