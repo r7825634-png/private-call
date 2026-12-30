@@ -1,20 +1,15 @@
-"""PHANTOM CALL — Telegram bot + lightweight HTTP health endpoint.
-
-Python 3.11+
-Runtime: Render Web Service
-This version provides a Telegram control panel and a safe call-request workflow.
-PSTN calls are intentionally not initiated until a verified SIP/telephony provider
-and an authorized outbound caller ID are configured.
-"""
+"""PHANTOM CALL — Telegram webhook bot hosted on Render."""
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import re
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+import secrets
+from contextlib import asynccontextmanager
 from typing import Final
 
+from fastapi import FastAPI, Header, HTTPException, Request
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
@@ -26,9 +21,8 @@ from telegram.ext import (
     filters,
 )
 
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
-    level=LOG_LEVEL,
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 logger = logging.getLogger("phantom_call")
@@ -41,27 +35,18 @@ ALLOWED_USER_IDS = {
 }
 PORT = int(os.getenv("PORT", "10000"))
 CALLER_ID = os.getenv("OUTBOUND_CALLER_ID", "").strip()
+PUBLIC_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip() or secrets.token_urlsafe(32)
 
 E164_RE: Final[re.Pattern[str]] = re.compile(r"^\+[1-9]\d{7,14}$")
 MAX_HISTORY: Final[int] = 20
-
-# In-memory only: Render free instances can restart and have an ephemeral filesystem.
 CALL_HISTORY: list[dict[str, str | int]] = []
+telegram_app: Application | None = None
 
 
 def is_authorized(user_id: int | None) -> bool:
     """Fail closed: configure ALLOWED_USER_IDS before using the bot."""
     return bool(ALLOWED_USER_IDS) and user_id is not None and user_id in ALLOWED_USER_IDS
-
-
-async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Show the caller Telegram ID for allowlist setup."""
-    user = update.effective_user
-    if user and update.effective_message:
-        await update.effective_message.reply_text(
-            f"معرّف Telegram الخاص بك: {user.id}\\n"
-            "أضف هذا الرقم إلى ALLOWED_USER_IDS في Render ثم أعد تشغيل الخدمة."
-        )
 
 
 def main_keyboard() -> InlineKeyboardMarkup:
@@ -74,18 +59,29 @@ def main_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if user and update.effective_message:
+        await update.effective_message.reply_text(
+            f"معرّف Telegram الخاص بك: {user.id}\n"
+            "أضف هذا الرقم إلى ALLOWED_USER_IDS في Render ثم أعد تشغيل الخدمة."
+        )
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if not is_authorized(user.id if user else None):
         if update.effective_message:
-            await update.effective_message.reply_text("غير مصرح لك باستخدام هذه الخدمة.")
+            await update.effective_message.reply_text(
+                "غير مصرح لك حالياً. أرسل /myid لمعرفة معرّفك ثم أضفه إلى إعدادات المالك."
+            )
         return
 
     await update.effective_message.reply_text(
         "👻 <b>PHANTOM CALL</b>\n\n"
         "لوحة طلبات الاتصال عبر الإنترنت.\n"
-        "يمكنك تسجيل رقم بصيغة دولية ومراجعة حالة جاهزية الخدمة.\n\n"
-        "ملاحظة: الاتصال الهاتفي الفعلي غير مفعّل حتى إعداد مزود SIP موثّق "
+        "يمكنك تسجيل رقم بصيغة دولية ومراجعة حالة الخدمة.\n\n"
+        "الاتصال الهاتفي الفعلي غير مفعّل حتى إعداد مزود SIP موثّق "
         "ورقم صادر معتمد.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_keyboard(),
@@ -95,6 +91,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "/start — فتح لوحة التحكم\n"
+        "/myid — معرفة معرّف Telegram\n"
         "/cancel — إلغاء إدخال الرقم\n"
         "/status — حالة الخدمة"
     )
@@ -102,10 +99,10 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
-        "🟢 البوت يعمل.\n"
+        "🟢 البوت يعمل عبر Telegram webhook.\n"
         "🟡 بوابة المكالمات الهاتفية: غير مهيأة.\n"
         "رقم المتصل: "
-        + ("تم ضبط متغيره، ويحتاج تحقق المزود." if CALLER_ID else "غير مضبوط.")
+        + ("تم ضبط متغيره، ويحتاج اعتماد المزود." if CALLER_ID else "غير مضبوط.")
     )
 
 
@@ -117,10 +114,10 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
-
     user = query.from_user
+
     if not is_authorized(user.id):
-        await query.edit_message_text("غير مصرح لك باستخدام هذه الخدمة.")
+        await query.message.reply_text("غير مصرح لك باستخدام هذه الخدمة.")
         return
 
     if query.data == "call":
@@ -140,15 +137,11 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             ]
             await query.message.reply_text("آخر الطلبات:\n" + "\n".join(lines))
     elif query.data == "status":
-        await status_command_from_query(query)
-
-
-async def status_command_from_query(query) -> None:
-    await query.message.reply_text(
-        "🟢 Telegram bot: يعمل\n"
-        "🟡 PSTN/SIP gateway: غير مهيأة\n"
-        "لن يتم إجراء مكالمة قبل ضبط مزود موثّق ومعرّف متصل معتمد."
-    )
+        await query.message.reply_text(
+            "🟢 Telegram webhook: يعمل\n"
+            "🟡 PSTN/SIP gateway: غير مهيأة\n"
+            "لا يتم الاتصال قبل إعداد مزود موثّق ومعرّف متصل معتمد."
+        )
 
 
 async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -179,74 +172,77 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     await message.reply_text(
         f"✅ تم تسجيل طلب الرقم <code>{number}</code>.\n\n"
-        "لم يتم الاتصال بعد: بوابة الاتصالات غير مهيأة. "
+        "لم يتم الاتصال: بوابة الاتصالات غير مهيأة. "
         "يلزم مزود VoIP يدعم بلد الوجهة ورقم متصل معتمداً.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_keyboard(),
     )
 
 
-class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802
-        if self.path not in ("/", "/health", "/healthz"):
-            self.send_response(404)
-            self.end_headers()
-            self.wfile.write(b"not found")
-            return
-        body = b'{"ok":true,"service":"phantom-call","telephony":"not_configured"}'
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, fmt: str, *args) -> None:
-        logger.info("HTTP %s - %s", self.address_string(), fmt % args)
-
-
-def start_health_server() -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), HealthHandler)
-    thread = Thread(target=server.serve_forever, name="health-server", daemon=True)
-    thread.start()
-    logger.info("Health endpoint listening on port %s", PORT)
-    return server
-
-
-async def post_init(application: Application) -> None:
-    logger.info("Telegram application initialized")
-
-
-def main() -> None:
+def build_telegram_app() -> Application:
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN environment variable is required")
+    app = Application.builder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("myid", myid))
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("status", status_command))
+    app.add_handler(CommandHandler("cancel", cancel))
+    app.add_handler(CallbackQueryHandler(on_button))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_text))
+    return app
 
-    health_server = start_health_server()
-    application = (
-        Application.builder()
-        .token(BOT_TOKEN)
-        .post_init(post_init)
-        .build()
-    )
-    application.add_handler(CommandHandler("myid", myid))
-    application.add_handler(CommandHandler("start", start))
-    application.add_handler(CommandHandler("help", help_command))
-    application.add_handler(CommandHandler("status", status_command))
-    application.add_handler(CommandHandler("cancel", cancel))
-    application.add_handler(CallbackQueryHandler(on_button))
-    application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, receive_text)
-    )
 
+@asynccontextmanager
+async def lifespan(api: FastAPI):
+    global telegram_app
+    if not PUBLIC_URL:
+        raise RuntimeError("RENDER_EXTERNAL_URL is required for Telegram webhook mode")
+    telegram_app = build_telegram_app()
+    await telegram_app.initialize()
+    await telegram_app.start()
+    await telegram_app.bot.set_webhook(
+        url=f"{PUBLIC_URL}/telegram",
+        secret_token=WEBHOOK_SECRET,
+        allowed_updates=Update.ALL_TYPES,
+        drop_pending_updates=False,
+    )
+    logger.info("PHANTOM CALL webhook configured at %s/telegram", PUBLIC_URL)
     try:
-        logger.info("Starting PHANTOM CALL Telegram polling")
-        application.run_polling(
-            allowed_updates=Update.ALL_TYPES,
-            drop_pending_updates=False,
-        )
+        yield
     finally:
-        health_server.shutdown()
-        health_server.server_close()
+        await telegram_app.bot.delete_webhook()
+        await telegram_app.stop()
+        await telegram_app.shutdown()
+        telegram_app = None
+
+
+api = FastAPI(title="PHANTOM CALL", lifespan=lifespan)
+
+
+@api.get("/")
+@api.get("/health")
+@api.get("/healthz")
+async def health() -> dict[str, str | bool]:
+    return {"ok": True, "service": "phantom-call", "telephony": "not_configured"}
+
+
+@api.post("/telegram")
+async def telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+) -> dict[str, bool]:
+    if not hmac.compare_digest(x_telegram_bot_api_secret_token or "", WEBHOOK_SECRET):
+        raise HTTPException(status_code=403, detail="invalid webhook secret")
+    if telegram_app is None:
+        raise HTTPException(status_code=503, detail="bot is starting")
+    payload = await request.json()
+    update = Update.de_json(payload, telegram_app.bot)
+    await telegram_app.process_update(update)
+    return {"ok": True}
 
 
 if __name__ == "__main__":
-    main()
+    import uvicorn
+
+    uvicorn.run(api, host="0.0.0.0", port=PORT)
