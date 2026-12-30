@@ -5,6 +5,7 @@ import hmac
 import logging
 import os
 import secrets
+import unicodedata
 from contextlib import asynccontextmanager
 from typing import Final
 
@@ -51,7 +52,20 @@ def is_authorized(user_id: int | None) -> bool:
 
 def parse_international_number(raw: str) -> tuple[str, str, str]:
     """Return normalized E.164, ISO region, and localized country name."""
-    candidate = "".join(raw.split()).replace("-", "").replace("(", "").replace(")", "")
+    # Telegram/mobile keyboards may include bidi marks, zero-width characters,
+    # Arabic-Indic digits, or decorative separators in copied phone numbers.
+    normalized = unicodedata.normalize("NFKC", raw or "")
+    digits: list[str] = []
+    for char in normalized:
+        if unicodedata.category(char) == "Cf" or char.isspace():
+            continue
+        try:
+            digits.append(str(unicodedata.digit(char)))
+        except (TypeError, ValueError):
+            if char in "+-().":
+                continue
+            raise ValueError("استخدم الأرقام فقط مع + ورمز الدولة، دون نص إضافي.")
+    candidate = "+" + "".join(digits) if normalized.lstrip().startswith("+") else "".join(digits)
     if not candidate.startswith("+"):
         raise ValueError("يجب أن يبدأ الرقم بعلامة + ورمز الدولة.")
     try:
@@ -77,7 +91,7 @@ def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [InlineKeyboardButton("📞 طلب مكالمة", callback_data="call")],
-            [InlineKeyboardButton("🕶️ إعداد إظهار الرقم", callback_data="privacy")],
+            [InlineKeyboardButton("🕶️ تبديل إخفاء رقم المتصل", callback_data="privacy")],
             [InlineKeyboardButton("🧾 سجل الطلبات", callback_data="history")],
             [InlineKeyboardButton("ℹ️ حالة الخدمة", callback_data="status")],
         ]
@@ -107,8 +121,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "👻 <b>PHANTOM CALL</b>\n\n"
         "لوحة طلبات الاتصال. يتعرّف البوت على الدولة تلقائياً من رمز الرقم الدولي "
         "ويتحقق من تنسيقه.\n\n"
-        "🕶️ إخفاء رقم المتصل مفعّل كخيار مفضّل. تطبيقه فعلياً يعتمد على دعم مزود "
-        "الاتصالات وشبكة الوجهة.\n\n"
+        f"🕶️ تفضيل إخفاء رقم المتصل: {'مفعّل' if context.user_data['hide_caller_id'] else 'متوقف'}. "
+        "تطبيقه فعلياً يعتمد على دعم مزود الاتصالات وشبكة الوجهة.\n\n"
         "الاتصال الهاتفي الفعلي غير مفعّل حتى إعداد مزود SIP موثّق.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_keyboard(),
@@ -157,9 +171,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     elif query.data == "privacy":
         context.user_data.setdefault("hide_caller_id", True)
         context.user_data["hide_caller_id"] = not context.user_data["hide_caller_id"]
-        setting = "مفعّل 🕶️" if context.user_data["hide_caller_id"] else "غير مفعّل"
+        setting = "مفعّل 🕶️" if context.user_data["hide_caller_id"] else "متوقف — سيُستخدم رقم صادر معتمد"
         await query.message.reply_text(
-            f"تفضيل إخفاء رقم المتصل: {setting}.\n"
+            f"تفضيل إخفاء رقم المتصل الآن: {setting}.\n"
             "هذا يحفظ اختيارك فقط؛ لا يخفي الرقم فعلياً قبل ربط مزود يدعم "
             "حجب هوية المتصل رسمياً، وقد ترفض بعض الشبكات المكالمات المجهولة."
         )
