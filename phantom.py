@@ -14,6 +14,7 @@ from babel import Locale
 from fastapi import FastAPI, Header, HTTPException, Request
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
+from webcall import create_web_call, router as webcall_router
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -95,7 +96,8 @@ def flag_for_region(region: str) -> str:
 def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("📞 طلب مكالمة", callback_data="call")],
+            [InlineKeyboardButton("🌐 إنشاء مكالمة صوتية عبر الإنترنت", callback_data="webcall")],
+            [InlineKeyboardButton("📞 طلب مكالمة هاتفية", callback_data="call")],
             [InlineKeyboardButton("🕶️ تبديل إخفاء رقم المتصل", callback_data="privacy")],
             [InlineKeyboardButton("🧾 سجل الطلبات", callback_data="history")],
             [InlineKeyboardButton("ℹ️ حالة الخدمة", callback_data="status")],
@@ -139,6 +141,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/start — فتح لوحة التحكم\n"
         "/myid — معرفة معرّف Telegram\n"
         "/cancel — إلغاء إدخال الرقم\n"
+        "/webcall — إنشاء غرفة مكالمة صوتية\n"
         "/status — حالة الخدمة"
     )
 
@@ -172,6 +175,25 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "أرسل الرقم بالصيغة الدولية، مثال: +967712345678\n"
             "سأحدد الدولة تلقائياً وأعرضها قبل تسجيل الطلب.\n"
             "أرسل /cancel للإلغاء."
+        )
+    elif query.data == "webcall":
+        try:
+            owner_url, guest_url = create_web_call(user.id, PUBLIC_URL)
+        except ValueError as exc:
+            await query.message.reply_text(f"تعذر إنشاء المكالمة: {exc}")
+            return
+        await query.message.reply_text(
+            "🌐 <b>تم إنشاء غرفة PHANTOM CALL</b>\n\n"
+            "1) افتح رابط المتصل من هاتفك.\n"
+            "2) أرسل رابط المدعو إلى الشخص الذي تريد التحدث معه.\n"
+            "3) يبدأ الصوت بعد أن يفتح الرابط ويضغط قبول.\n\n"
+            "⏳ صلاحية الرابط: 15 دقيقة.\n"
+            "⚠️ لا تشارك رابط المتصل؛ فهو مخصص لك. "
+            "يحتاج الطرفان إلى إنترنت ومتصفح حديث وسماح الميكروفون.\n\n"
+            f"🔹 رابط المتصل:\n{owner_url}\n\n"
+            f"🔹 رابط المدعو:\n{guest_url}",
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
         )
     elif query.data == "privacy":
         context.user_data.setdefault("hide_caller_id", True)
@@ -281,6 +303,7 @@ async def lifespan(api: FastAPI):
 
 
 api = FastAPI(title="PHANTOM CALL", lifespan=lifespan)
+api.include_router(webcall_router)
 
 
 @api.get("/")
