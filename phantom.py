@@ -169,7 +169,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "🟢 البوت يعمل عبر Telegram webhook.\n"
-        "🟡 بوابة المكالمات الهاتفية: غير مهيأة.\n"
+        "🟢 مكالمات الويب: نسخة تجريبية عبر WebRTC وتتطلب قبول الطرف الآخر.\n"
+        "🟡 الاتصال بأرقام الهاتف العادية: غير مهيأ.\n"
         "🕶️ تفضيل إخفاء رقم المتصل: محفوظ محلياً في جلسة البوت؛ "
         "لم يُطبّق على مكالمة فعلية لأن المزود غير مربوط."
     )
