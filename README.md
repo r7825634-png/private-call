@@ -8,7 +8,7 @@ Telegram bot control panel with a lightweight HTTP health endpoint for Render.
 - Inline menu for call requests, request history, and service status
 - E.164 number-format validation
 - Health endpoint at /health
-- Optional Telegram numeric-ID allowlist via ALLOWED_USER_IDS
+- Required Telegram numeric-ID allowlist via ALLOWED_USER_IDS; bot access fails closed when it is empty
 
 ## Telephony status
 
@@ -34,12 +34,14 @@ The health endpoint listens on PORT (default 10000).
 2. Runtime: Python; Build command: `pip install -r requirements.txt`.
 3. Start command: `python phantom.py`.
 4. Add secret environment variable `BOT_TOKEN`.
-5. Set `ALLOWED_USER_IDS` to your Telegram numeric user ID for a private deployment.
+5. Deploy once, message the bot with `/myid` to obtain your numeric Telegram ID, then set `ALLOWED_USER_IDS` to that ID in Render and redeploy. Until configured, only `/myid` works.
 6. Health check path: `/health`.
 
 A Render Free Web Service can sleep after 15 minutes without inbound traffic and may take about a minute to wake. Polling bots may therefore have delayed updates after idle periods. Free service filesystems are ephemeral; request history in this starter build is in memory and is lost on restart. See Render's current free-instance documentation.
 
 ## Security
+
+- Access to the bot is denied by default until `ALLOWED_USER_IDS` contains your Telegram numeric user ID. The `/myid` command is available before allowlisting to display that ID.
 
 - Never put BOT_TOKEN or provider credentials in Git.
 - If a token is exposed, revoke it with BotFather and create a replacement.
