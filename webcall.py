@@ -123,7 +123,7 @@ async function prepareMedia(){
  pc.onicecandidate=e=>{if(e.candidate)send({type:"candidate",data:e.candidate});};
  pc.onconnectionstatechange=()=>{if(pc.connectionState==="connected"){setStatus("المكالمة متصلة.");show("hangup");show("start",false);show("accept",false);show("decline",false);}else if(["failed","disconnected"].includes(pc.connectionState))setStatus("الاتصال ضعيف أو انقطع.");};
 }
-async function makeOffer(){await prepareMedia();const offer=await pc.createOffer();await pc.setLocalDescription(offer);send({type:"offer",data:pc.localDescription});}
+async function makeOffer(){if(!pc)await prepareMedia();const offer=await pc.createOffer();await pc.setLocalDescription(offer);send({type:"offer",data:pc.localDescription});}
 $("start").onclick=async()=>{try{await prepareMedia();send({type:"call_request"});setStatus("تم إرسال طلب الاتصال. بانتظار قبول الطرف الآخر…");show("start",false);show("hangup");}catch(e){setStatus("يجب السماح باستخدام الميكروفون لبدء المكالمة.");}};
 $("accept").onclick=async()=>{try{await prepareMedia();accepted=true;send({type:"accepted"});setStatus("قبلت المكالمة. جارٍ الاتصال…");show("accept",false);show("decline",false);show("hangup");}catch(e){setStatus("يجب السماح باستخدام الميكروفون لقبول المكالمة.");}};
 $("decline").onclick=()=>{send({type:"hangup"});setStatus("رفضت المكالمة.");cleanup(false);};
@@ -174,6 +174,7 @@ async def signaling(websocket: WebSocket, room_id: str):
     if peer:
         await peer.send_json({"type": "peer_waiting"})
 
+    last_kind = None
     try:
         while True:
             raw = await websocket.receive_text()
@@ -185,6 +186,7 @@ async def signaling(websocket: WebSocket, room_id: str):
             except json.JSONDecodeError:
                 continue
             kind = message.get("type")
+            last_kind = kind
             if kind not in {"call_request", "accepted", "offer", "answer", "candidate", "hangup"}:
                 continue
             if kind in {"offer", "answer", "candidate"} and "data" not in message:
@@ -206,6 +208,5 @@ async def signaling(websocket: WebSocket, room_id: str):
         async with ROOM_LOCK:
             if room.peers.get(role) is websocket:
                 room.peers.pop(role, None)
-        if kind if "kind" in locals() else False:
-            if kind == "hangup":
-                ROOMS.pop(room_id, None)
+        if last_kind == "hangup":
+            ROOMS.pop(room_id, None)
