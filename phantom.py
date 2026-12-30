@@ -150,8 +150,8 @@ async def webcall_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     await message.reply_text(
         "🌐 غرفة PHANTOM CALL جاهزة. افتح رابط المتصل وأرسل رابط المدعو إلى الطرف الآخر. "
-        "يبدأ الصوت بعد قبول الطرف الآخر. صلاحية الرابط 15 دقيقة.\\n\\n"
-        f"رابط المتصل:\\n{owner_url}\\n\\nرابط المدعو:\\n{guest_url}",
+        "يبدأ الصوت بعد قبول الطرف الآخر. صلاحية الرابط 15 دقيقة.\n\n"
+        f"رابط المتصل:\n{owner_url}\n\nرابط المدعو:\n{guest_url}",
         disable_web_page_preview=True,
     )
 
